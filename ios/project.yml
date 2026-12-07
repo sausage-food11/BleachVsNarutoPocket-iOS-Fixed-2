@@ -1,8 +1,9 @@
+
 # XcodeGen project for the BleachVsNarutoPocket iOS app.
-# `xcodegen generate` is run by scripts/ios/build_app.sh on the macOS runner;
-# the Pocket2D runtime archive is produced by scripts/ios/build_pocket2d_ios.sh
-# at ios/Vendor/libpocket2d.a before generation.
+# The Pocket2D runtime archive is produced before XcodeGen generation.
+
 name: BleachVsNarutoPocket
+
 options:
   bundleIdPrefix: com.fanon.bvn
   deploymentTarget:
@@ -21,44 +22,51 @@ targets:
   BleachVsNarutoPocket:
     type: application
     platform: iOS
+
     sources:
       - path: Sources
       - path: Resources
         includes:
           - "LaunchScreen.storyboard"
           - "Assets.xcassets/**"
+
     settings:
       base:
         PRODUCT_NAME: BleachVsNarutoPocket
         PRODUCT_BUNDLE_IDENTIFIER: com.fanon.bvn.pocket
         IPHONEOS_DEPLOYMENT_TARGET: "15.0"
         TARGETED_DEVICE_FAMILY: "1"
+
         INFOPLIST_FILE: Resources/Info.plist
         GENERATE_INFOPLIST_FILE: NO
+
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+
         ENABLE_BITCODE: NO
         SUPPORTS_MACCATALYST: NO
+
         CODE_SIGN_STYLE: Manual
-        LIBRARY_SEARCH_PATHS: ${SRCROOT}/Vendor
-        # -lc++: the fused archive contains C++ (engine) objects.
+
+        LIBRARY_SEARCH_PATHS:
+          - $(SRCROOT)/Vendor
+
         OTHER_LDFLAGS:
           - -lpocket2d
           - -lc++
+
         HEADER_SEARCH_PATHS:
-          - ${SRCROOT}/Sources/Touch
+          - $(SRCROOT)/Sources/Touch
+
     configs:
       Debug: Debug
       Release: Release
-    # XcodeGen takes ONE sdk entry per dependency (the original listed them as
-    # a YAML list under a single `sdk:` key, which XcodeGen does not accept).
-    # This is a superset of what SDL3 (UIKit/Metal/GameController/audio),
-    # SDL_image (ImageIO) and SDL_mixer need on iOS; unused frameworks are
-    # dead-stripped. The first macOS CI run is the real linker test.
+
     dependencies:
       - sdk: AudioToolbox.framework
       - sdk: AVFAudio.framework
       - sdk: AVFoundation.framework
       - sdk: CoreAudio.framework
+      - sdk: CoreBluetooth.framework
       - sdk: CoreGraphics.framework
       - sdk: CoreHaptics.framework
       - sdk: CoreMedia.framework
