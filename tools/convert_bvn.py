@@ -176,7 +176,7 @@ class Converter:
             self.class_src[".".join(rel.parts)] = f.read_text(encoding="utf-8", errors="replace")
         main_id = swf.classes.get("main_mc")
         if not main_id:
-            raise RuntimeError("no main_mc")
+            raise RuntimeError("no main_mc (SWF classes: %s)" % ", ".join(sorted(swf.classes)[:30]))
         # Forms: the main timeline's frames that place an action sprite named "mc".
         forms = []
         if not self.assist:
@@ -710,6 +710,39 @@ def roster():
     return out
 
 
+CONFIG_DIR = ROOT / "external" / "BleachVsNaruto" / "shared" / "assets" / "assets" / "config"
+
+
+def referenced_ids():
+    """Roster ids that fighter.json / assist.json / mission.json point at (any string ending in .swf).
+    Returns None when the config cannot be interpreted, so callers stay strict."""
+    found = set()
+
+    def walk(v):
+        if isinstance(v, dict):
+            for x in v.values():
+                walk(x)
+        elif isinstance(v, list):
+            for x in v:
+                walk(x)
+        elif isinstance(v, str) and v.lower().endswith(".swf"):
+            parts = v.replace("\\", "/").split("/")
+            stem = parts[-1][:-4]
+            parent = parts[-2] if len(parts) > 1 else ""
+            found.add("fz_" + stem if parent == "fz" else "xb/" + stem if parent == "xb" else stem)
+
+    try:
+        for name in ("fighter.json", "assist.json", "mission.json"):
+            walk(json.loads((CONFIG_DIR / name).read_text(encoding="utf-8")))
+    except Exception:
+        return None
+    ids = {r[0] for r in roster()}
+    hit = found & ids
+    # Sanity: if the config mentions fewer than half of the roster, our reading of it is
+    # probably wrong; refuse to relax anything.
+    return hit if len(hit) * 2 >= len(ids) else None
+
+
 def convert_one(item):
     global LUA_ONLY
     LUA_ONLY = os.environ.get("BVN_LUA_ONLY") == "1"
@@ -749,9 +782,21 @@ def main():
                 print("[%s] FAILED %s" % (fid, err), flush=True)
     print("converted %d, failed %d" % (len(items) - len(failed), len(failed)))
     if failed:
-        # A silent "success" here used to ship an IPA with missing characters.
-        print("FAILED characters: " + ", ".join(f for f, _ in failed), file=sys.stderr)
-        sys.exit(1)
+        # A silent "success" here used to ship an IPA with missing characters, so a
+        # failure is fatal when the game config uses that SWF. SWFs the config never
+        # references (unused/placeholder files such as a SWF without main_mc) only warn.
+        used = referenced_ids()
+        fatal = [(f, e) for f, e in failed if used is None or f in used]
+        for f, e in failed:
+            if (f, e) not in fatal:
+                print("WARNING: %s failed but is not referenced by the game config (skipped): %s" % (f, e), file=sys.stderr)
+        if used is None:
+            print("NOTE: could not map the game config to the roster; every failure is fatal", file=sys.stderr)
+        if fatal:
+            print("FATAL: characters used by the game failed: " + ", ".join(f for f, _ in fatal), file=sys.stderr)
+            for f, e in fatal:
+                print("  %s: %s" % (f, e), file=sys.stderr)
+            sys.exit(1)
 
 
 if __name__ == "__main__":
