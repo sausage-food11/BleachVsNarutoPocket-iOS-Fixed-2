@@ -1,4 +1,3 @@
-```yaml
 name: Build iOS IPA
 
 # Full iOS build pipeline on GitHub-hosted macOS.
@@ -411,4 +410,3 @@ jobs:
             build-reports/
           if-no-files-found: warn
           retention-days: 14
-```
