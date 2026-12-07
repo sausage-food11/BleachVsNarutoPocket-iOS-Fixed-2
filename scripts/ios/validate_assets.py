@@ -94,4 +94,3 @@ def check_sources():
         ET.parse(CONFIG / "select.xml")
     except Exception as exc:
         bad("%s: %s" % ((CONFIG / "select.xml").relative_to(ROOT), exc))
-
