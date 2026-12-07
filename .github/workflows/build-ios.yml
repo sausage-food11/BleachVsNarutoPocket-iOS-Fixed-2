@@ -1,0 +1,145 @@
+name: Build iOS IPA
+
+# Whole pipeline on a GitHub-hosted macOS runner (no Mac needed):
+#   verify dependencies -> tools -> convert assets -> validate -> build Pocket2D
+#   (iOS arm64) -> stage offline bundle -> build app -> package (unsigned/signed)
+#   -> validate IPA -> upload IPA + logs.
+# All paths/variables come from scripts/ios/env.sh (derived from the checkout),
+# so nothing depends on variables exported in a previous step.
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths-ignore: ["**/*.md", "docs/**"]
+  workflow_dispatch:
+
+concurrency:
+  group: build-ios-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  FFDEC_VERSION: "26.2.1"
+  JAVA_VERSION: "17"
+
+jobs:
+  build-ios:
+    # macos-14 was retired on 2026-11-02. macos-15 = arm64, Xcode 16.x (iOS 18 SDK).
+    runs-on: macos-15
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: false
+          fetch-depth: 1
+
+      - name: Fetch asset repositories at pinned commits (no submodules needed)
+        run: bash scripts/ios/fetch_dependencies.sh
+
+      - name: Preflight (dependencies present, static checks)
+        run: bash scripts/ios/preflight.sh --ci
+
+      - name: Select Xcode 16.x if available
+        run: |
+          latest="$(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort -V | tail -1 || true)"
+          if [[ -n "$latest" ]]; then
+            sudo xcode-select -s "$latest/Contents/Developer"
+            echo "DEVELOPER_DIR=$latest/Contents/Developer" >> "$GITHUB_ENV"
+          fi
+          xcodebuild -version
+
+      - name: Restore converted-asset cache
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            images/bvn
+            audio/bvn
+            data/bvn
+            component_types/generated
+          key: bvn-assets-${{ runner.os }}-${{ hashFiles('tools/*.py', 'ios-port/dependencies.lock') }}-${{ github.run_id }}
+          restore-keys: |
+            bvn-assets-${{ runner.os }}-${{ hashFiles('tools/*.py', 'ios-port/dependencies.lock') }}-
+
+      - name: Install tools (CMake, Ninja, XcodeGen, Java, FFDec, Python venv)
+        run: bash scripts/ios/setup_tools.sh
+
+      - name: Convert assets
+        run: bash scripts/ios/convert_assets.sh
+
+      - name: Save converted-asset cache (also after a failed conversion, to resume)
+        if: always() && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            images/bvn
+            audio/bvn
+            data/bvn
+            component_types/generated
+          key: bvn-assets-${{ runner.os }}-${{ hashFiles('tools/*.py', 'ios-port/dependencies.lock') }}-${{ github.run_id }}
+
+      - name: Validate converted assets
+        run: bash scripts/ios/validate_assets.sh
+
+      - name: Fetch Pocket2D at the pinned commit and apply the iOS patch
+        run: bash scripts/ios/fetch_pocket2d.sh
+
+      - name: Build Pocket2D for iOS arm64
+        run: bash scripts/ios/build_pocket2d_ios.sh
+
+      - name: Stage offline bundle
+        run: bash scripts/ios/stage_project.sh
+
+      - name: Build app and embed resources
+        run: bash scripts/ios/build_app.sh
+
+      - name: Package IPA (signed if secrets exist, otherwise unsigned)
+        id: package
+        run: bash scripts/ios/package_ipa.sh
+        env:
+          IOS_SIGNING_CERTIFICATE_P12_BASE64: ${{ secrets.IOS_SIGNING_CERTIFICATE_P12_BASE64 }}
+          IOS_SIGNING_CERTIFICATE_PASSWORD: ${{ secrets.IOS_SIGNING_CERTIFICATE_PASSWORD }}
+          IOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
+          IOS_SIGNING_IDENTITY: ${{ secrets.IOS_SIGNING_IDENTITY }}
+          IOS_BUNDLE_ID: ${{ secrets.IOS_BUNDLE_ID }}
+
+      - name: Validate IPA
+        run: bash scripts/ios/validate_ipa.sh
+        env:
+          EXPECT_SIGNED: ${{ steps.package.outputs.signing == 'signed' && 'true' || 'false' }}
+
+      - name: Write build info
+        run: bash scripts/ios/write_build_info.sh
+
+      - name: Upload IPA (signed)
+        if: success() && steps.package.outputs.signing == 'signed'
+        uses: actions/upload-artifact@v4
+        with:
+          name: BleachVsNarutoPocket-signed-IPA
+          path: build/ipa/BleachVsNarutoPocket.ipa
+          if-no-files-found: error
+
+      - name: Upload IPA (UNSIGNED - must be re-signed before installing)
+        if: success() && steps.package.outputs.signing != 'signed'
+        uses: actions/upload-artifact@v4
+        with:
+          name: BleachVsNarutoPocket-UNSIGNED-IPA
+          path: build/ipa/BleachVsNarutoPocket.ipa
+          if-no-files-found: error
+
+      - name: Upload logs and reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: BleachVsNarutoPocket-build-logs
+          path: |
+            build-logs/
+            build-reports/
+          if-no-files-found: warn

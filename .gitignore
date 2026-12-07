@@ -1,0 +1,19 @@
+.DS_Store
+# Generated from 5DPLAY's assets by tools/convert_*.py
+.cache/
+images/bvn/
+audio/bvn/
+component_types/generated/
+tools/__pycache__/
+data/bvn/
+# iOS build outputs (never commit)
+build/
+build-logs/
+build-reports/
+ios/Vendor/
+ios/*.xcodeproj/
+ios/Resources/Assets.xcassets/AppIcon.appiconset/icon-*.png
+*.ipa
+DerivedData/
+# Fetched automatically by scripts/ios/fetch_dependencies.sh (pinned in ios-port/dependencies.lock)
+/external/

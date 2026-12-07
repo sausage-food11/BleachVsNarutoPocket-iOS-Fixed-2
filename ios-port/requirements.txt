@@ -1,0 +1,4 @@
+# Python packages for tools/convert_*.py (installed into an isolated venv).
+# Ranges, not exact pins: wheels only, so no compiler is needed on the runner.
+Pillow>=10.4,<14
+numpy>=1.26,<3

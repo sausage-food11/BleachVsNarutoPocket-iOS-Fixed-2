@@ -1,0 +1,9 @@
+# Single source of truth for every external Git dependency.
+# Format: <path>|<url>|<pinned commit SHA>
+# Fetched by scripts/ios/fetch_dependencies.sh into external/ (not submodules).
+# SHAs come from the repository's own docs/ios-audit.md; if one no longer exists
+# upstream the fetch falls back to the remote default branch and records it in
+# build-reports/dependencies.txt.
+external/TagAssets|https://github.com/5DPLAY-Game-Studio/BleachVsNaruto_TagAssets.git|29dcdc2d2aa290eee2d12feb70bbc00bec0af84f
+external/BleachVsNaruto|https://github.com/5DPLAY-Game-Studio/BleachVsNaruto.git|891f5776dbdf3cbf40919e27aa8d6e77a5f66c97
+external/FlashSrc|https://github.com/5DPLAY-Game-Studio/BleachVsNaruto_FlashSrc.git|4d8174bb51009ca62a477bd7dd62f50a7f3ab049
