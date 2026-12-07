@@ -65,8 +65,11 @@ jobs:
             data/bvn
             component_types/generated
           key: bvn-assets-${{ runner.os }}-${{ hashFiles('tools/*.py', 'ios-port/dependencies.lock') }}-${{ github.run_id }}
+          # Fallback WITHOUT the tools hash: after editing a converter script the
+          # previous converted output is still restored and only missing characters
+          # are converted (--missing). Rename 'bvn-assets' to 'bvn-assets2' in all three places to force a clean rebuild.
           restore-keys: |
-            bvn-assets-${{ runner.os }}-${{ hashFiles('tools/*.py', 'ios-port/dependencies.lock') }}-
+            bvn-assets-${{ runner.os }}-
 
       - name: Install tools (CMake, Ninja, XcodeGen, Java, FFDec, Python venv)
         run: bash scripts/ios/setup_tools.sh
