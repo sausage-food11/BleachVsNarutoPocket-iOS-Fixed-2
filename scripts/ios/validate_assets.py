@@ -107,6 +107,13 @@ def check_outputs():
         if not f.is_file() or f.stat().st_size == 0:
             bad("component_types/generated/%s.lua" % mod)
     items = cb.roster()
+    used = cb.referenced_ids()
+    if used is not None:
+        skipped = sorted(i[0] for i in items if i[0] not in used)
+        print("[validate_assets] %d roster SWF(s) are not referenced by the game config and are not required: %s" % (len(skipped), ", ".join(skipped) or "-"))
+        items = [i for i in items if i[0] in used]
+    else:
+        print("[validate_assets] game config could not be mapped to the roster: every SWF is required")
     missing_lua, missing_img = [], []
     frames = 0
     for fid, _, _ in items:
@@ -122,7 +129,7 @@ def check_outputs():
         bad("no generated fight script for: " + ", ".join(missing_lua))
     if missing_img:
         bad("no converted frames for: " + ", ".join(missing_img))
-    report["roster_swfs"] = len(items)
+    report["required_roster"] = len(items)
     report["fight_scripts"] = len(items) - len(missing_lua)
     report["fighter_frames"] = frames
 
