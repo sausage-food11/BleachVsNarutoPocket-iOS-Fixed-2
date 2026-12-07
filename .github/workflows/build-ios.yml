@@ -1,22 +1,30 @@
+```yaml
 name: Build iOS IPA
 
-# Whole pipeline on a GitHub-hosted macOS runner (no Mac needed):
-#   verify dependencies -> tools -> convert assets -> validate -> build Pocket2D
-#   (iOS arm64) -> stage offline bundle -> build app -> package (unsigned/signed)
-#   -> validate IPA -> upload IPA + logs.
-# All paths/variables come from scripts/ios/env.sh (derived from the checkout),
-# so nothing depends on variables exported in a previous step.
+# Full iOS build pipeline on GitHub-hosted macOS.
+# Pipeline:
+# Checkout -> Fetch dependencies -> Preflight -> Setup tools
+# -> Convert assets -> Validate -> Build Pocket2D
+# -> Stage project -> Build app -> Package IPA
+# -> Validate IPA -> Upload artifacts and diagnostics.
 
 on:
   push:
-    branches: [main]
-    tags: ["v*"]
-    paths-ignore: ["**/*.md", "docs/**"]
+    branches:
+      - main
+    tags:
+      - "v*"
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
+
   workflow_dispatch:
 
+# Never cancel an active build automatically.
+# Queue newer builds instead of terminating an existing build.
 concurrency:
   group: build-ios-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -25,37 +33,130 @@ env:
   FFDEC_VERSION: "26.2.1"
   JAVA_VERSION: "17"
 
+  # Stable CI behavior.
+  CI: "true"
+  GIT_TERMINAL_PROMPT: "0"
+
 jobs:
   build-ios:
-    # macos-14 was retired on 2026-11-02. macos-15 = arm64, Xcode 16.x (iOS 18 SDK).
     runs-on: macos-15
     timeout-minutes: 180
+
     defaults:
       run:
         shell: bash
+
     steps:
-      - name: Checkout
+
+      # ============================================================
+      # 1. CHECKOUT
+      # ============================================================
+
+      - name: Checkout repository
         uses: actions/checkout@v4
         with:
           submodules: false
           fetch-depth: 1
+          persist-credentials: true
 
-      - name: Fetch asset repositories at pinned commits (no submodules needed)
-        run: bash scripts/ios/fetch_dependencies.sh
-
-      - name: Preflight (dependencies present, static checks)
-        run: bash scripts/ios/preflight.sh --ci
-
-      - name: Select Xcode 16.x if available
+      - name: Print runner information
         run: |
-          latest="$(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort -V | tail -1 || true)"
-          if [[ -n "$latest" ]]; then
-            sudo xcode-select -s "$latest/Contents/Developer"
-            echo "DEVELOPER_DIR=$latest/Contents/Developer" >> "$GITHUB_ENV"
-          fi
-          xcodebuild -version
+          set -Eeuo pipefail
 
-      - name: Restore converted-asset cache
+          echo "===== RUNNER ====="
+          uname -a
+          sw_vers
+
+          echo "===== DISK ====="
+          df -h
+
+          echo "===== GIT ====="
+          git --version
+          git rev-parse HEAD
+
+      # ============================================================
+      # 2. FETCH DEPENDENCIES
+      # ============================================================
+
+      - name: Fetch asset repositories at pinned commits
+        id: dependencies
+        timeout-minutes: 30
+        run: |
+          set -Eeuo pipefail
+
+          echo "===== FETCH DEPENDENCIES ====="
+
+          bash scripts/ios/fetch_dependencies.sh
+
+          echo "===== DEPENDENCY FETCH COMPLETE ====="
+
+      - name: Verify dependency repositories
+        if: success()
+        run: |
+          set -Eeuo pipefail
+
+          for dir in \
+            external/TagAssets \
+            external/BleachVsNaruto \
+            external/FlashSrc
+          do
+            echo ""
+            echo "===== $dir ====="
+
+            if [[ ! -d "$dir/.git" ]]; then
+              echo "::error::$dir is not a valid Git repository"
+              exit 1
+            fi
+
+            git -C "$dir" rev-parse HEAD
+            git -C "$dir" status --short
+          done
+
+      # ============================================================
+      # 3. PREFLIGHT
+      # ============================================================
+
+      - name: Preflight
+        timeout-minutes: 10
+        run: |
+          set -Eeuo pipefail
+
+          bash scripts/ios/preflight.sh --ci
+
+      # ============================================================
+      # 4. XCODE
+      # ============================================================
+
+      - name: Select Xcode
+        run: |
+          set -Eeuo pipefail
+
+          latest="$(
+            ls -d /Applications/Xcode_16*.app 2>/dev/null \
+              | sort -V \
+              | tail -1 || true
+          )"
+
+          if [[ -n "$latest" ]]; then
+            echo "Selecting $latest"
+
+            sudo xcode-select \
+              -s "$latest/Contents/Developer"
+
+            echo "DEVELOPER_DIR=$latest/Contents/Developer" \
+              >> "$GITHUB_ENV"
+          else
+            echo "Using runner default Xcode"
+          fi
+
+          xcodebuild -version
+          xcodebuild -showsdks
+
+      # ============================================================
+      # 5. RESTORE ASSET CACHE
+      # ============================================================
+
+      - name: Restore converted asset cache
         id: cache
         uses: actions/cache/restore@v4
         with:
@@ -64,20 +165,50 @@ jobs:
             audio/bvn
             data/bvn
             component_types/generated
+
           key: bvn-assets-${{ runner.os }}-${{ hashFiles('tools/*.py', 'ios-port/dependencies.lock') }}-${{ github.run_id }}
-          # Fallback WITHOUT the tools hash: after editing a converter script the
-          # previous converted output is still restored and only missing characters
-          # are converted (--missing). Rename 'bvn-assets' to 'bvn-assets2' in all three places to force a clean rebuild.
+
           restore-keys: |
             bvn-assets-${{ runner.os }}-
 
-      - name: Install tools (CMake, Ninja, XcodeGen, Java, FFDec, Python venv)
-        run: bash scripts/ios/setup_tools.sh
+      # ============================================================
+      # 6. INSTALL TOOLS
+      # ============================================================
+
+      - name: Install build tools
+        timeout-minutes: 30
+        run: |
+          set -Eeuo pipefail
+
+          bash scripts/ios/setup_tools.sh
+
+      - name: Verify build tools
+        run: |
+          set -Eeuo pipefail
+
+          echo "===== TOOL VERSIONS ====="
+
+          python3 --version
+          java -version
+          cmake --version
+          ninja --version
+
+          echo "===== XCODE ====="
+          xcodebuild -version
+
+      # ============================================================
+      # 7. CONVERT ASSETS
+      # ============================================================
 
       - name: Convert assets
-        run: bash scripts/ios/convert_assets.sh
+        id: convert
+        timeout-minutes: 90
+        run: |
+          set -Eeuo pipefail
 
-      - name: Save converted-asset cache (also after a failed conversion, to resume)
+          bash scripts/ios/convert_assets.sh
+
+      - name: Save converted asset cache
         if: always() && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
@@ -86,26 +217,77 @@ jobs:
             audio/bvn
             data/bvn
             component_types/generated
+
           key: bvn-assets-${{ runner.os }}-${{ hashFiles('tools/*.py', 'ios-port/dependencies.lock') }}-${{ github.run_id }}
 
-      - name: Validate converted assets
-        run: bash scripts/ios/validate_assets.sh
+      # ============================================================
+      # 8. VALIDATE ASSETS
+      # ============================================================
 
-      - name: Fetch Pocket2D at the pinned commit and apply the iOS patch
-        run: bash scripts/ios/fetch_pocket2d.sh
+      - name: Validate converted assets
+        timeout-minutes: 15
+        run: |
+          set -Eeuo pipefail
+
+          bash scripts/ios/validate_assets.sh
+
+      # ============================================================
+      # 9. FETCH POCKET2D
+      # ============================================================
+
+      - name: Fetch Pocket2D and apply iOS patch
+        id: pocket2d
+        timeout-minutes: 20
+        run: |
+          set -Eeuo pipefail
+
+          bash scripts/ios/fetch_pocket2d.sh
+
+      # ============================================================
+      # 10. BUILD POCKET2D
+      # ============================================================
 
       - name: Build Pocket2D for iOS arm64
-        run: bash scripts/ios/build_pocket2d_ios.sh
+        timeout-minutes: 60
+        run: |
+          set -Eeuo pipefail
+
+          bash scripts/ios/build_pocket2d_ios.sh
+
+      # ============================================================
+      # 11. STAGE PROJECT
+      # ============================================================
 
       - name: Stage offline bundle
-        run: bash scripts/ios/stage_project.sh
+        timeout-minutes: 15
+        run: |
+          set -Eeuo pipefail
+
+          bash scripts/ios/stage_project.sh
+
+      # ============================================================
+      # 12. BUILD APPLICATION
+      # ============================================================
 
       - name: Build app and embed resources
-        run: bash scripts/ios/build_app.sh
+        timeout-minutes: 45
+        run: |
+          set -Eeuo pipefail
 
-      - name: Package IPA (signed if secrets exist, otherwise unsigned)
+          bash scripts/ios/build_app.sh
+
+      # ============================================================
+      # 13. PACKAGE IPA
+      # ============================================================
+
+      - name: Package IPA
         id: package
-        run: bash scripts/ios/package_ipa.sh
+        timeout-minutes: 20
+        run: |
+          set -Eeuo pipefail
+
+          bash scripts/ios/package_ipa.sh
+
         env:
           IOS_SIGNING_CERTIFICATE_P12_BASE64: ${{ secrets.IOS_SIGNING_CERTIFICATE_P12_BASE64 }}
           IOS_SIGNING_CERTIFICATE_PASSWORD: ${{ secrets.IOS_SIGNING_CERTIFICATE_PASSWORD }}
@@ -113,31 +295,113 @@ jobs:
           IOS_SIGNING_IDENTITY: ${{ secrets.IOS_SIGNING_IDENTITY }}
           IOS_BUNDLE_ID: ${{ secrets.IOS_BUNDLE_ID }}
 
+      # ============================================================
+      # 14. VALIDATE IPA
+      # ============================================================
+
       - name: Validate IPA
-        run: bash scripts/ios/validate_ipa.sh
+        timeout-minutes: 10
+        run: |
+          set -Eeuo pipefail
+
+          bash scripts/ios/validate_ipa.sh
+
         env:
           EXPECT_SIGNED: ${{ steps.package.outputs.signing == 'signed' && 'true' || 'false' }}
 
-      - name: Write build info
-        run: bash scripts/ios/write_build_info.sh
+      # ============================================================
+      # 15. BUILD INFORMATION
+      # ============================================================
 
-      - name: Upload IPA (signed)
+      - name: Write build information
+        if: always()
+        run: |
+          set -Eeuo pipefail
+
+          if [[ -f scripts/ios/write_build_info.sh ]]; then
+            bash scripts/ios/write_build_info.sh || {
+              echo "::warning::Unable to write build information"
+            }
+          fi
+
+      # ============================================================
+      # 16. FAILURE DIAGNOSTICS
+      # ============================================================
+
+      - name: Collect failure diagnostics
+        if: failure() || cancelled()
+        run: |
+          set -u
+
+          mkdir -p build-reports build-logs
+
+          {
+            echo "===== BUILD DIAGNOSTICS ====="
+            echo "Repository: $GITHUB_REPOSITORY"
+            echo "Branch/ref: $GITHUB_REF"
+            echo "Commit: $GITHUB_SHA"
+            echo "Run ID: $GITHUB_RUN_ID"
+            echo "Runner: $RUNNER_OS"
+            echo "Date: $(date -u)"
+
+            echo ""
+            echo "===== DISK ====="
+            df -h
+
+            echo ""
+            echo "===== DEPENDENCIES ====="
+
+            for dir in \
+              external/TagAssets \
+              external/BleachVsNaruto \
+              external/FlashSrc \
+              external/Pocket2D
+            do
+              if [[ -d "$dir/.git" ]]; then
+                echo "$dir"
+                git -C "$dir" rev-parse HEAD || true
+              else
+                echo "$dir: MISSING"
+              fi
+            done
+
+            echo ""
+            echo "===== XCODE ====="
+            xcodebuild -version || true
+
+          } > build-reports/failure-diagnostics.txt
+
+      # ============================================================
+      # 17. UPLOAD SIGNED IPA
+      # ============================================================
+
+      - name: Upload signed IPA
         if: success() && steps.package.outputs.signing == 'signed'
         uses: actions/upload-artifact@v4
         with:
           name: BleachVsNarutoPocket-signed-IPA
           path: build/ipa/BleachVsNarutoPocket.ipa
           if-no-files-found: error
+          retention-days: 14
 
-      - name: Upload IPA (UNSIGNED - must be re-signed before installing)
+      # ============================================================
+      # 18. UPLOAD UNSIGNED IPA
+      # ============================================================
+
+      - name: Upload unsigned IPA
         if: success() && steps.package.outputs.signing != 'signed'
         uses: actions/upload-artifact@v4
         with:
           name: BleachVsNarutoPocket-UNSIGNED-IPA
           path: build/ipa/BleachVsNarutoPocket.ipa
           if-no-files-found: error
+          retention-days: 14
 
-      - name: Upload logs and reports
+      # ============================================================
+      # 19. UPLOAD BUILD LOGS
+      # ============================================================
+
+      - name: Upload build logs and reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -146,3 +410,5 @@ jobs:
             build-logs/
             build-reports/
           if-no-files-found: warn
+          retention-days: 14
+```
